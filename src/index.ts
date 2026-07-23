@@ -7,6 +7,13 @@ const telegramApiBaseUrl = botToken
   : undefined
 const pricesApiUrl =
   process.env.PRICES_API_URL ?? 'http://localhost:42069/stats/prices'
+const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET
+const authorizedTelegramUserIds = new Set(
+  (process.env.AUTHORIZED_TELEGRAM_USER_IDS ?? '')
+    .split(',')
+    .map((userId) => userId.trim())
+    .filter(Boolean),
+)
 
 const addVolumeButton = '增加交易量'
 const reduceVolumeButton = '减少交易量'
@@ -23,6 +30,9 @@ type TelegramUpdate = {
 type TelegramMessage = {
   message_id: number
   text?: string
+  from?: {
+    id: number
+  }
   chat: {
     id: number
   }
@@ -115,6 +125,20 @@ function formatWeiToAmount(amount: bigint) {
   return `${isNegative ? '-' : ''}${integerPart}${fractionalPart ? `.${fractionalPart}` : ''}`
 }
 
+function isAuthorized(message: TelegramMessage) {
+  if (authorizedTelegramUserIds.size === 0) {
+    return false
+  }
+
+  return message.from
+    ? authorizedTelegramUserIds.has(message.from.id.toString())
+    : false
+}
+
+function isTelegramWebhookRequestAuthorized(secretToken: string | undefined) {
+  return Boolean(telegramWebhookSecret) && secretToken === telegramWebhookSecret
+}
+
 async function getPricesWithAdjustedTradeVolume() {
   const response = await fetch(pricesApiUrl)
 
@@ -148,13 +172,32 @@ async function handleMessage(message: TelegramMessage) {
   }
 
   const chatId = message.chat.id
+  const authorized = isAuthorized(message)
 
   if (text === '/start') {
     pendingActions.delete(chatId)
+
+    if (!authorized) {
+      await sendMessage({
+        chat_id: chatId,
+        text: '你没有权限调整交易量。',
+      })
+      return
+    }
+
     await sendMessage({
       chat_id: chatId,
       text: `请选择操作。当前交易量调整值：${formatWeiToAmount(tradeVolumeAdjustment)}`,
       reply_markup: persistentKeyboard,
+    })
+    return
+  }
+
+  if (!authorized) {
+    pendingActions.delete(chatId)
+    await sendMessage({
+      chat_id: chatId,
+      text: '你没有权限调整交易量。',
     })
     return
   }
@@ -230,6 +273,30 @@ app.get('/stats/prices', async (c) => {
 })
 
 app.post('/telegram/webhook', async (c) => {
+  if (!telegramWebhookSecret) {
+    return c.json(
+      {
+        ok: false,
+        message: 'TELEGRAM_WEBHOOK_SECRET is not configured',
+      },
+      500,
+    )
+  }
+
+  if (
+    !isTelegramWebhookRequestAuthorized(
+      c.req.header('X-Telegram-Bot-Api-Secret-Token'),
+    )
+  ) {
+    return c.json(
+      {
+        ok: false,
+        message: 'Unauthorized webhook request',
+      },
+      401,
+    )
+  }
+
   const update = await c.req.json<TelegramUpdate>()
 
   if (update.message) {
