@@ -15,6 +15,13 @@ PRICES_API_URL=http://localhost:42069/stats/prices
 open http://localhost:3000
 ```
 
+PM2 启动：
+
+```
+npm run build
+pm2 start ecosystem.config.cjs
+```
+
 查询交易量：
 
 ```
